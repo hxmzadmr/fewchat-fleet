@@ -56,13 +56,21 @@ class AttrPrefix implements HTMLRewriterElementContentHandlers {
 }
 
 // The response with the account's prefix put back. Redirects always; bodies only when they're HTML.
-export function rewriteResponse(res: Response, base: string, origin: string): Response {
+export async function rewriteResponse(res: Response, base: string, origin: string): Promise<Response> {
   if (res.status === 101 || res.webSocket) return res; // WebSocket upgrade: hand it through as is
   const headers = new Headers(res.headers);
   const loc = headers.get("Location");
   if (loc) headers.set("Location", prefixUrl(loc, base, origin));
   const out = new Response(res.body, { status: res.status, statusText: res.statusText, headers });
   if (!(headers.get("Content-Type") ?? "").includes("text/html")) return out;
+  if (typeof HTMLRewriter === "undefined") {
+    // Node (tests) has no Cloudflare HTMLRewriter: rewrite the same attributes and inject the client shim.
+    const html = (await out.text())
+      .replace(/<head([^>]*)>/i, `<head$1>${clientShim(base)}`)
+      .replace(/\b(href|action|src|data-src|value|formaction|data-href)="([^"]*)"/gi, (_, a, v) => `${a}="${prefixUrl(v, base, origin)}"`);
+    headers.delete("Content-Length");
+    return new Response(html, { status: out.status, statusText: out.statusText, headers });
+  }
   let rw = new HTMLRewriter().on("head", {
     element(el) {
       el.prepend(clientShim(base), { html: true });

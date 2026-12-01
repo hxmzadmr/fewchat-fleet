@@ -25,7 +25,12 @@ import { refreshMoves } from "./moves";
 import { refreshCommunity } from "./community";
 import { learnFromHandoffs } from "./learn";
 import { runSendJobs, tick, type Env, type SendJob } from "./setter";
-import { ping } from "./live";
+import { liveRoom, ping } from "./live";
+import { withSource } from "./context";
+import { fleetRoute } from "./fleet_router";
+import { fleetQueue, fleetScheduled } from "./fleet_jobs";
+import { noteInbound, noteWebhook } from "./fleet_log";
+import { fleetEnabled } from "./tenant";
 
 export { LiveHub } from "./live";
 
@@ -51,8 +56,15 @@ async function handleMeta(req: Request, env: Env, ctx: ExecutionContext): Promis
     ctx.waitUntil(Promise.all(taps.map((pb) => ping(env, pb.lead_id))));
     return new Response("ok (the other login)");
   }
+  await handlePayload(env, ctx, token, JSON.parse(raw));
+  return new Response("ok");
+}
+
+// One account's share of a webhook: comments, DMs, echoes, taps, reads. A single install calls it with the whole
+// payload; a fleet calls it once per account the payload's entries are for (src/fleet_router.ts), inside that account.
+export async function handlePayload(env: Env, ctx: ExecutionContext, token: string | null, payload: unknown): Promise<void> {
   await webhookSeen(env.DB, Date.now()); // so a silent webhook can be noticed (src/health.ts)
-  const payload = JSON.parse(raw);
+  await noteWebhook();
   for (const c of parseComments(payload)) await handleComment(env.DB, token, env.SKOOL_LINK, c, Date.now());
   const signals = flowSignals(payload);
   const touched = new Set<string>();
@@ -70,6 +82,7 @@ async function handleMeta(req: Request, env: Env, ctx: ExecutionContext): Promis
     const fresh = await recordInbound(env.DB, { subscriber_id: ev.lead_id, username: profile.username, first_name: profile.name, text: ev.text, mid: ev.mid, pending }, ev.at);
     if (lookup) await saveProfile(env.DB, ev.lead_id, profile, Date.now());
     if (!fresh) continue;
+    await noteInbound({ subscriber_id: ev.lead_id, username: profile.username, text: ev.text, at: ev.at }); // the Unified Inbox
     // Keyword / story / welcome flows answer instantly; anything they don't cover waits for the AI
     // (autopilot's fast path stands down once a flow reply is the thread's latest message).
     if (token) await inboundFlow(env, token, ev, sig, !known, Date.now());
@@ -84,13 +97,12 @@ async function handleMeta(req: Request, env: Env, ctx: ExecutionContext): Promis
   ctx.waitUntil(Promise.all([...touched].map((lead) => ping(env, lead)))); // open Inbox tabs update now
   // Read receipts: the Opened count on Send Message cards.
   for (const r of parseReads(payload)) await handleRead(env.DB, r);
-  return new Response("ok");
 }
 
 // The account id a Unified login token addresses in place of "me" (src/meta.ts), set before anything calls Instagram.
 // An install that never uses Unified login reads nothing for it.
 // Also Meta's rate-limit hold and the last busy reading (src/meta.ts), the same one query.
-async function login(env: Env): Promise<void> {
+export async function login(env: Env): Promise<void> {
   const { results } = await env.DB.prepare(
     `SELECT key, value FROM settings WHERE key IN ('ig_token', 'ig_account_id', 'ig_token_previous', 'meta_hold', 'meta_usage', 'page_id', 'page_token', 'page_route')`,
   ).all<{ key: string; value: string }>();
@@ -127,7 +139,7 @@ async function keepPage(env: Env, p: Page | null | undefined): Promise<void> {
   }
 }
 const savePage = async (env: Env, token: string, accountId: string): Promise<void> => keepPage(env, await findPage(token, accountId));
-async function ensurePage(env: Env, now: number): Promise<void> {
+export async function ensurePage(env: Env, now: number): Promise<void> {
   if (!env.META_LOGIN_CONFIG_ID) return;
   const { results } = await env.DB.prepare(`SELECT key, value FROM settings WHERE key IN ('ig_token', 'ig_account_id', 'page_token', 'page_checked_at')`).all<{ key: string; value: string }>();
   const s = new Map(results.map((r) => [r.key, r.value]));
@@ -149,11 +161,14 @@ async function pickUnified(env: Env, redirectUri: string, code: string): Promise
   const { token, accounts } = await exchangeUnified(app.id, app.secret, redirectUri, code);
   if (!accounts.length) return "Meta didn't share an Instagram account with FewChat. Log in again and tick your account when Meta asks. If it never asks, the login configuration is missing business_management (MY-SETUP.md).";
   const owner = await getSetting(env.DB, "ig_account_id");
-  const acct = accounts.find((a) => (owner ? a.id === owner : (a.username ?? "").toLowerCase() === IG_HANDLE.toLowerCase()));
-  if (!acct) return owner ? "That Instagram account isn't the one this setter runs." : `This FewChat is set up for @${IG_HANDLE}. Log in again and pick that account.`;
+  const acct = accounts.find((a) => (owner ? a.id === owner : (a.username ?? "").toLowerCase() === handleOf(env).toLowerCase()));
+  if (!acct) return owner ? "That Instagram account isn't the one this setter runs." : `This FewChat is set up for @${handleOf(env)}. Log in again and pick that account.`;
   useAccount(acct.id);
   return { token, userId: acct.id, me: { user_id: acct.id, username: acct.username } };
 }
+
+// The account this install (or, in a fleet, this account) runs: brand.ts for a single install, the registry's handle in a fleet.
+const handleOf = (env: Env) => env.ACCOUNT?.handle || IG_HANDLE;
 
 const STATE_COOKIE = "dms_oauth";
 // Every callback answer drops the one-time state cookie.
@@ -163,7 +178,7 @@ function withCleared(res: Response): Response {
   return out;
 }
 
-async function handleAuth(req: Request, env: Env, pathname: string): Promise<Response> {
+export async function handleAuth(req: Request, env: Env, pathname: string): Promise<Response> {
   const url = new URL(req.url);
   const redirectUri = `${url.origin}/auth/callback`;
   if (pathname === "/auth/start" || pathname === "/auth/login") {
@@ -209,8 +224,8 @@ async function handleAuth(req: Request, env: Env, pathname: string): Promise<Res
       const who = me.user_id;
       if (owner && who !== owner) return withCleared(loginPage("That Instagram account isn't the one this setter runs.", req));
       // The very first sign-in on a fresh install claims it, so only the account it was set up for (brand.ts) may.
-      if (!owner && (me.username ?? "").toLowerCase() !== IG_HANDLE.toLowerCase()) {
-        return withCleared(loginPage(`This FewChat is set up for @${IG_HANDLE}. Log in with that Instagram account.`, req));
+      if (!owner && (me.username ?? "").toLowerCase() !== handleOf(env).toLowerCase()) {
+        return withCleared(loginPage(`This FewChat is set up for @${handleOf(env)}. Log in with that Instagram account.`, req));
       }
       await setSetting(env.DB, "ig_token", token); // a fresh 60-day token is a free bonus of logging in
       await setSetting(env.DB, "ig_token_at", String(Date.now()));
@@ -285,6 +300,8 @@ async function handleRevoke(req: Request, env: Env, pathname: string): Promise<R
 // A thrown error (D1 busy during a big import, an API hiccup) must never become Cloudflare's 1101 page: the console
 // gets a page that retries itself, everything else a 503 (Meta retries webhooks on a non-2xx).
 async function guarded(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  // A fleet (REGISTRY_DB bound): /fleet, /meta/:app, /a/:slug/... resolve the account first (src/fleet_router.ts).
+  if (fleetEnabled(env)) return fleetRoute(req, env, ctx);
   try {
     await login(env);
     return await route(req, env, ctx);
@@ -302,7 +319,7 @@ async function guarded(req: Request, env: Env, ctx: ExecutionContext): Promise<R
   }
 }
 
-async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+export async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   {
     const { pathname } = new URL(req.url);
 
@@ -359,7 +376,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
       }
       if (pathname === "/admin/password") return Response.redirect(`${new URL(req.url).origin}/admin/dashboard`, 302);
       if (pathname.startsWith("/admin/media/")) return mediaRoute(env.DB, req, pathname, who === "review");
-      if (pathname === "/admin/live/ws") return env.LIVE ? env.LIVE.get(env.LIVE.idFromName("inbox")).fetch(req) : new Response("live updates off", { status: 501 });
+      if (pathname === "/admin/live/ws") return env.LIVE ? env.LIVE.get(env.LIVE.idFromName(liveRoom())).fetch(req) : new Response("live updates off", { status: 501 });
       const e = await withSettings(env);
       if (pathname.startsWith("/admin/flows")) return req.method === "POST" ? flowsAdminPost(e, req, pathname, who) : flowsPage(e, req, pathname, who);
       if (pathname.startsWith("/admin/automations/") && req.method === "POST") return flowsAdminPost(e, req, pathname, who);
@@ -374,40 +391,45 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   }
 }
 
+// Every cron step for one account (a single install: the install; a fleet: each account in this minute's batch).
+// Each step on its own: one failing never stops the rest, and five failures in a row text the owner.
+export function runCron(e: Env): Promise<unknown> {
+  return Promise.all([
+    cronStep(e, "setter", Date.now(), () => tick(e, Date.now())),
+    cronStep(e, "flow delays", Date.now(), () => runDueFlows(e, Date.now())),
+    cronStep(e, "resume", Date.now(), () => resumeInbound(e, Date.now())), // DMs and taps a database restart cut off
+    // While Meta's rate limit holds (or the budget is nearly used), what can wait does; see RATE_LIMITED in src/meta.ts.
+    cronStep(e, "broadcasts", Date.now(), async () => metaBusy() || withSource("broadcast", () => runBroadcasts(e, Date.now()))), // a few a minute, inside the 24h window only
+    cronStep(e, "skool joins", Date.now(), () => syncJoins(e, Date.now())), // new Skool members, matched to their DM lead
+    cronStep(e, "skool roster", Date.now(), () => syncRoster(e, Date.now())), // members + churned, so the setter never pitches a customer
+    cronStep(e, "skool facts", Date.now(), () => refreshCommunity(e, Date.now())), // call times, size, activity, classroom
+    cronStep(e, "learn", Date.now(), () => learnFromHandoffs(e, Date.now())), // The owner's own answers to handoffs become knowledge
+    cronStep(e, "funnel moves", Date.now(), () => refreshMoves(e, Date.now())), // the funnel's furthest move per lead
+    // Held, a retry would only use up one of the comment's tries.
+    cronStep(e, "comment queue", Date.now(), async () => metaHeld() || drainComments(e.DB, await getSetting(e.DB, "ig_token"), e.SKOOL_LINK, Date.now())),
+    cronStep(e, "comment backfill", Date.now(), async () => metaBusy(Date.now(), "read") || syncComments(e, Date.now())), // comments the webhook missed
+    cronStep(e, "backlog replies", Date.now(), async () => metaBusy(Date.now(), "read") || tellBacklog(e, await getSetting(e.DB, "ig_token"), Date.now())), // refused comments from before the DM-keyword reply, one a minute
+    cronStep(e, "next post", Date.now(), async () => metaHeld(Date.now(), "read") || lockNextPost(e.DB, await getSetting(e.DB, "ig_token"), Date.now())), // a Next Post or Reel trigger finds its post
+    cronStep(e, "page", Date.now(), () => ensurePage(e, Date.now())), // Unified login: the Page that messages go out through
+    cronStep(e, "message keys", Date.now(), () => fillMessageKeys(e.DB)), // messages.mkey: finds a message by either login's id
+    cronStep(e, "health", Date.now(), () => checkHealth(e, Date.now())),
+  ]);
+}
+
 export default {
   fetch: guarded,
 
   async queue(batch: MessageBatch<SendJob>, env: Env): Promise<void> {
+    // A fleet's jobs say which account they're for ({ accountSlug, job }, src/tenant.ts).
+    if (fleetEnabled(env)) return fleetQueue(batch as unknown as MessageBatch<unknown>, env);
     await login(env);
     await runSendJobs(await withSettings(env), batch.messages.map((m) => m.body));
     batch.ackAll();
   },
 
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(
-      Promise.all([withSettings(env), login(env)]).then(([e]) =>
-        // Each step on its own: one failing never stops the rest, and five failures in a row text the owner.
-        Promise.all([
-          cronStep(e, "setter", Date.now(), () => tick(e, Date.now())),
-          cronStep(e, "flow delays", Date.now(), () => runDueFlows(e, Date.now())),
-          cronStep(e, "resume", Date.now(), () => resumeInbound(e, Date.now())), // DMs and taps a database restart cut off
-          // While Meta's rate limit holds (or the budget is nearly used), what can wait does; see RATE_LIMITED in src/meta.ts.
-          cronStep(e, "broadcasts", Date.now(), async () => metaBusy() || runBroadcasts(e, Date.now())), // a few a minute, inside the 24h window only
-          cronStep(e, "skool joins", Date.now(), () => syncJoins(e, Date.now())), // new Skool members, matched to their DM lead
-          cronStep(e, "skool roster", Date.now(), () => syncRoster(e, Date.now())), // members + churned, so the setter never pitches a customer
-          cronStep(e, "skool facts", Date.now(), () => refreshCommunity(e, Date.now())), // call times, size, activity, classroom
-          cronStep(e, "learn", Date.now(), () => learnFromHandoffs(e, Date.now())), // The owner's own answers to handoffs become knowledge
-          cronStep(e, "funnel moves", Date.now(), () => refreshMoves(e, Date.now())), // the funnel's furthest move per lead
-          // Held, a retry would only use up one of the comment's tries.
-          cronStep(e, "comment queue", Date.now(), async () => metaHeld() || drainComments(e.DB, await getSetting(e.DB, "ig_token"), e.SKOOL_LINK, Date.now())),
-          cronStep(e, "comment backfill", Date.now(), async () => metaBusy(Date.now(), "read") || syncComments(e, Date.now())), // comments the webhook missed
-          cronStep(e, "backlog replies", Date.now(), async () => metaBusy(Date.now(), "read") || tellBacklog(e, await getSetting(e.DB, "ig_token"), Date.now())), // refused comments from before the DM-keyword reply, one a minute
-          cronStep(e, "next post", Date.now(), async () => metaHeld(Date.now(), "read") || lockNextPost(e.DB, await getSetting(e.DB, "ig_token"), Date.now())), // a Next Post or Reel trigger finds its post
-          cronStep(e, "page", Date.now(), () => ensurePage(e, Date.now())), // Unified login: the Page that messages go out through
-          cronStep(e, "message keys", Date.now(), () => fillMessageKeys(e.DB)), // messages.mkey: finds a message by either login's id
-          cronStep(e, "health", Date.now(), () => checkHealth(e, Date.now())),
-        ]),
-      ),
-    );
+    // A fleet: a few accounts a minute, round-robin (src/fleet_jobs.ts).
+    if (fleetEnabled(env)) return ctx.waitUntil(fleetScheduled(env));
+    ctx.waitUntil(Promise.all([withSettings(env), login(env)]).then(([e]) => runCron(e)));
   },
 } satisfies ExportedHandler<Env, SendJob>;

@@ -161,7 +161,7 @@ export async function aiPage(env: Env, who: Role, range: Range, now: number, sav
     .all<Named & { n: number; at: number }>();
 
   const trackOn = (await getConfig(env)).track_links;
-  // Claude spend (src/usage.ts), admin only.
+  // AI spend (src/usage.ts), admin only.
   const spend = (await n(`SELECT COALESCE(SUM(cost_micros), 0) n FROM ai_usage WHERE created_at >= ?1 AND ?2 = 'admin'`)) / 1e6;
   // Leads nobody is answering (admin only). Delivery failures are on Home.
   const waiting = who === "admin" ? await waitingLeads(env, now) : { broken: 0, offWaiting: 0 };

@@ -12,7 +12,7 @@ const auth = { Authorization: `Basic ${btoa("a:pw")}` };
 const makeEnv = (over: Partial<Env> = {}): Env =>
   ({
     DB: makeD1(),
-    ANTHROPIC_API_KEY: "test",
+    OPENAI_API_KEY: "test",
     ADMIN_PASSWORD: "pw",
     REVIEW_PASSWORD: "rv",
     INBOUND_SECRET: "s",
@@ -29,21 +29,28 @@ const makeEnv = (over: Partial<Env> = {}): Env =>
   }) as Env;
 
 describe("the AI needs a script and a key before it can run", () => {
-  it("a script with blanks left, or no API key, blocks it; both in place don't", () => {
-    expect(aiBlocker({ ANTHROPIC_API_KEY: "k" }, "You are <<FILL: your full name>>")).toContain("script");
-    expect(aiBlocker({}, "You are Sam")).toContain("API key");
-    expect(aiBlocker({ ANTHROPIC_API_KEY: "" }, "You are Sam")).toContain("API key");
-    expect(aiBlocker({ ANTHROPIC_API_KEY: "k" }, "You are Sam")).toBeNull();
+  it("a script with blanks left, or no model to call, blocks it; both in place don't", () => {
+    expect(aiBlocker({ OPENAI_API_KEY: "k" }, "You are <<FILL: your full name>>")).toContain("script");
+    expect(aiBlocker({}, "You are Sam")).toContain("OPENAI_BASE_URL");
+    expect(aiBlocker({ OPENAI_API_KEY: "" }, "You are Sam")).toContain("API key");
+    expect(aiBlocker({ OPENAI_API_KEY: "k" }, "You are Sam")).toBeNull();
+  });
+
+  it("an OpenCodex proxy at OPENAI_BASE_URL needs no key (local wrangler dev, or a proxy without one)", () => {
+    expect(aiBlocker({ OPENAI_BASE_URL: "http://127.0.0.1:10101/v1" }, "You are Sam")).toBeNull();
+    expect(aiBlocker({ OPENAI_BASE_URL: "https://api.openai.com/v1" }, "You are Sam")).toContain("API key");
+    // A fleet account's AI profile can point somewhere else than the vars.
+    expect(aiBlocker({ AI_PROFILE: { base_url: "https://opencodex.example.com/v1" } }, "You are Sam")).toBeNull();
   });
 
   it("without a key the switch stays off and says why, a thread can't be switched on, and nothing is drafted", async () => {
-    const env = makeEnv({ ANTHROPIC_API_KEY: "" });
+    const env = makeEnv({ OPENAI_API_KEY: "" });
     await db.recordInbound(env.DB, { subscriber_id: "1", username: "realguy", first_name: "Real", text: "hey", mid: "m1" }, Date.now());
 
     const page = await (await worker.fetch(new Request("https://x/admin/ai", { headers: auth }), env, ctx)).text();
     expect(page).toContain("AI replies off");
     expect(page).toContain("Not set up yet");
-    expect(page).toContain("Anthropic API key");
+    expect(page).toContain("OPENAI_API_KEY");
 
     const flip = await worker.fetch(new Request("https://x/admin/ai", { method: "POST", headers: auth }), env, ctx);
     expect(flip.status).toBe(303);
@@ -58,7 +65,7 @@ describe("the AI needs a script and a key before it can run", () => {
   });
 
   it("an AI that's already on can always be switched off", async () => {
-    const env = makeEnv({ ANTHROPIC_API_KEY: "", AUTOPILOT: "true" });
+    const env = makeEnv({ OPENAI_API_KEY: "", AUTOPILOT: "true" });
     const page = await (await worker.fetch(new Request("https://x/admin/ai", { headers: auth }), env, ctx)).text();
     expect(page).toContain("Turn off");
     await worker.fetch(new Request("https://x/admin/ai", { method: "POST", headers: auth }), env, ctx);

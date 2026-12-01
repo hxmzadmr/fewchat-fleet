@@ -31,7 +31,8 @@ export interface AiEnv {
 }
 
 export const OPENAI_URL = "https://api.openai.com/v1";
-export const DEFAULT_MODEL = "gpt-4o-mini";
+export const DEFAULT_MODEL = "gpt-4o-mini"; // api.openai.com
+export const OPENCODEX_MODEL = "gpt-6-luna--fast"; // any other base URL (OpenCodex: GET <base>/models lists them)
 
 export interface ChatUsage {
   prompt_tokens?: number;
@@ -56,7 +57,7 @@ export function aiProfile(env: AiEnv): AiProfile {
     ...(p.name !== undefined ? { name: p.name } : {}),
     prompt_text: filled(p.prompt_text) ? p.prompt_text : SYSTEM_PROMPT,
     knowledge_text: filled(p.knowledge_text) ? p.knowledge_text : KNOWLEDGE,
-    model: filled(p.model) ? p.model.trim() : filled(env.OPENAI_MODEL) ? env.OPENAI_MODEL.trim() : DEFAULT_MODEL,
+    model: filled(p.model) ? p.model.trim() : filled(env.OPENAI_MODEL) ? env.OPENAI_MODEL.trim() : isOpenAI(base) ? DEFAULT_MODEL : OPENCODEX_MODEL,
     base_url: base.trim().replace(/\/+$/, ""),
   };
 }

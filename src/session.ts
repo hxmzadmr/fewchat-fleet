@@ -3,6 +3,7 @@
 // still works (scripts, the reviewer login), it just isn't the front door anymore.
 
 import { IG_HANDLE } from "./brand";
+import { currentHandle } from "./context";
 import * as db from "./db";
 import { graph, hmacHex } from "./meta";
 import type { Env } from "./setter";
@@ -48,7 +49,7 @@ export function loginPage(error: string | null = null, req: Request | null = nul
   const phone = isPhone(req);
   const ig = `<a class="btn" href="/auth/login">Log in with Instagram</a>`;
   const pw = `<form method="post" action="/login" class="pw">
-<input name="username" autocomplete="username" value="${IG_HANDLE}" readonly aria-label="Account">
+<input name="username" autocomplete="username" value="${currentHandle(IG_HANDLE)}" readonly aria-label="Account">
 <input name="password" type="password" autocomplete="current-password" placeholder="Password" required aria-label="Password">
 <button>Log in</button></form>`;
   return new Response(

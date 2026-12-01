@@ -11,11 +11,11 @@
     "deploy": "wrangler deploy",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "add-account": "node scripts/add-account.mjs",
     "predeploy": "node scripts/setup.mjs preflight",
     "postinstall": "node scripts/setup.mjs prepare"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.3.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -28,10 +28,10 @@
   "engines": {
     "node": ">=22"
   },
-  "description": "Open-source, self-hosted Instagram DM automation: comment-to-DM and story automations, a flow builder, inbox and metrics",
+  "description": "FewChat Fleet: multi-account Instagram DM command center on a single Cloudflare Worker with isolated per-account D1 databases and OpenAI-compatible AI",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/jasonc00person/fewchat.git"
+    "url": "https://github.com/hxmzadmr/fewchat-fleet.git"
   }
 }

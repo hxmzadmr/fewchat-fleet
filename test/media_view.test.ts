@@ -21,7 +21,7 @@ function makeEnv(): Env {
   return {
     DB: makeD1(),
     AI: {} as Ai,
-    ANTHROPIC_API_KEY: "test",
+    OPENAI_API_KEY: "test",
     MANYCHAT_API_KEY: "",
     INBOUND_SECRET: "s",
     ADMIN_PASSWORD: "pw",

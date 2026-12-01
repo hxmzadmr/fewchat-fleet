@@ -15,6 +15,7 @@ export type SendSource = "ai" | "flow" | "manual" | "comment_dm" | "broadcast" |
 
 export interface TenantContext {
   slug: string; // registry accounts.slug
+  handle?: string; // the account's Instagram username (brand.ts IG_HANDLE on a single install)
   base: string; // the account's path prefix, "/a/<slug>": console links, OAuth callback, tracked links, flow buttons
   registry: D1Database | null; // REGISTRY_DB, where fleet_events / fleet_threads / fleet_daily are mirrored
   live?: DurableObjectNamespace; // LiveHub: the fleet room gets a ping for every change too
@@ -31,6 +32,9 @@ export function runTenant<T>(ctx: TenantContext, fn: () => T): T {
 
 // The path prefix links and redirects need: "" on a single-account install.
 export const basePath = (): string => als.getStore()?.base ?? "";
+
+// The Instagram username this request is for: the fleet account's, else the install's own (brand.ts).
+export const currentHandle = (fallback: string): string => als.getStore()?.handle || fallback;
 
 // Marks what the sends inside fn are (AI reply, flow bubble, a hand-written reply...). Outside a tenant it just runs fn.
 export function withSource<T>(source: SendSource, fn: () => T): T {

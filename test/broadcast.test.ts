@@ -12,7 +12,7 @@ const NOW = Date.UTC(2026, 10, 27, 4, 0);
 function makeEnv(): Env {
   return {
     DB: makeD1(),
-    ANTHROPIC_API_KEY: "test",
+    OPENAI_API_KEY: "test",
     MANYCHAT_API_KEY: "",
     INBOUND_SECRET: "s",
     ADMIN_PASSWORD: "pw",

@@ -53,6 +53,8 @@ export interface Env {
   FLEET_PASSWORD?: string; // the fleet console's login (falls back to ADMIN_PASSWORD)
   INGEST_SECRET?: string; // outside tools POST their sent / received DMs to /fleet/ingest with it
   ACCOUNT?: import("./tenant").Account; // set on every per-account request / job in a fleet
+  FLEET_CRON_BATCH?: string; // accounts the cron runs per minute (default 5), round-robin
+  FLEET_EVENT_DAYS?: string; // days of Live Activity kept in REGISTRY_DB (default 21)
 }
 
 export interface SendJob {

@@ -10,7 +10,7 @@ const T0 = Date.parse("2026-10-29T20:00:00Z");
 const MIN = 60_000;
 
 async function setup() {
-  const env = { DB: makeD1(), ANTHROPIC_API_KEY: "k" } as unknown as Env;
+  const env = { DB: makeD1(), OPENAI_API_KEY: "k" } as unknown as Env;
   await env.DB.prepare(`INSERT INTO leads (subscriber_id, username, created_at) VALUES (?1, 'dex.044', ?2)`).bind(LEAD, T0).run();
   const msg = (id: number, role: string, text: string, at: number) =>
     env.DB.prepare(`INSERT INTO messages (id, subscriber_id, role, text, created_at) VALUES (?1, ?2, ?3, ?4, ?5)`).bind(id, LEAD, role, text, at).run();

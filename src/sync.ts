@@ -6,6 +6,7 @@
 // what's stored, so threads stay in order. Group chats come only this way (the webhook never brings them) and each is
 // its own conversation (`syncGroup`).
 
+import { tenantState } from "./context";
 import { MSG_FIELDS, partsFromApi, saveParts, type ApiMessageDetail, type Part } from "./attachments";
 import * as db from "./db";
 import { fetchProfile, graph, midKey, unifiedToken } from "./meta";
@@ -67,7 +68,8 @@ export const syncText = (m: ApiMessage) => {
 };
 
 // Rich fields so missed messages get their structure too; if Instagram rejects them (code 100), the old set.
-let richFields = true;
+// Per account in a fleet (src/context.ts): one account's login refusing the rich fields says nothing about another's.
+const syncFlags = () => tenantState("sync", () => ({ rich: true }));
 
 async function saveStep(env: Env, step: number, now: number): Promise<void> {
   await db.setSetting(env.DB, "sync_step", String(step));
@@ -85,7 +87,7 @@ export async function syncRecent(env: Env, now: number): Promise<number> {
   const watermark = Number((await db.getSetting(env.DB, "sync_at")) ?? 0);
   // Unified login refuses the rich fields here every time, and a refused request comes out of the app's own small
   // budget (RATE_LIMITED in src/meta.ts): it starts on the plain ones.
-  const rich = richFields && !unifiedToken(token);
+  const rich = syncFlags().rich && !unifiedToken(token);
   const saved = Math.min(Math.max(Math.trunc(Number(await db.getSetting(env.DB, "sync_step"))) || 0, 0), SYNC_STEPS.length - 1);
   const step = saved && now - (Number(await db.getSetting(env.DB, "sync_step_at")) || 0) > STEP_UP_MS ? saved - 1 : saved;
   if (step !== saved) await saveStep(env, step, now);
@@ -105,7 +107,7 @@ export async function syncRecent(env: Env, now: number): Promise<number> {
         return syncRecent(env, now);
       }
       if (!rich || pageNo || !/code 100\b/.test(String(e))) throw e;
-      richFields = false;
+      syncFlags().rich = false;
       console.error("sync: rich message fields rejected, using the plain ones:", e);
       return syncRecent(env, now);
     }

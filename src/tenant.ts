@@ -120,7 +120,7 @@ export async function scopedEnv(env: Env, account: Account): Promise<Env> {
 export const baseOf = (slug: string) => `/a/${slug}`;
 
 export function contextFor(env: Env, account: Account): TenantContext {
-  return { slug: account.slug, base: baseOf(account.slug), registry: env.REGISTRY_DB ?? null, live: env.LIVE };
+  return { slug: account.slug, handle: account.handle, base: baseOf(account.slug), registry: env.REGISTRY_DB ?? null, live: env.LIVE };
 }
 
 // Runs fn as this account: its scoped Env, and the request context every module below reads (src/context.ts).

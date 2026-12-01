@@ -194,7 +194,7 @@ function setEnv(key, value) {
   else lines.push(`${key}=${value}`);
   writeFileSync(ENV_FILE, lines.join("\n").replace(/\n*$/, "\n"));
 }
-const SECRET_NAMES = ["INBOUND_SECRET", "ADMIN_PASSWORD", "META_VERIFY_TOKEN", "META_APP_SECRET", "ANTHROPIC_API_KEY", "REVIEW_PASSWORD", "SKOOL_AUTH_TOKEN", "ALERT_TOPIC", "MANYCHAT_API_KEY"];
+const SECRET_NAMES = ["INBOUND_SECRET", "ADMIN_PASSWORD", "META_VERIFY_TOKEN", "META_APP_SECRET", "OPENAI_API_KEY", "FLEET_KEY", "FLEET_PASSWORD", "INGEST_SECRET", "REVIEW_PASSWORD", "SKOOL_AUTH_TOKEN", "ALERT_TOPIC", "MANYCHAT_API_KEY"];
 const hex = (bytes) => randomBytes(bytes).toString("hex");
 // A password a person can read and type: four groups, no look-alike characters.
 function password() {
@@ -904,7 +904,7 @@ async function check() {
     info("A handful is normal (deleted comments, accounts that vanished). Many of one kind: see docs/TROUBLESHOOTING.md.");
   } else if (errors.ok) ok("No problems logged in the last 24 hours");
 
-  if (aiScriptReady() && env.ANTHROPIC_API_KEY) ok("AI replies (beta) are ready to switch on in the console");
+  if (aiScriptReady() && env.OPENAI_API_KEY) ok("AI replies (beta) are ready to switch on in the console");
   else info("AI replies (beta) are off: optional, see docs/AI.md.");
   done(problems);
 }

@@ -26,7 +26,7 @@ function makeEnv(over: Partial<Env> = {}): Env {
   return {
     DB: makeD1(),
     AI: { run: aiRun } as unknown as Ai,
-    ANTHROPIC_API_KEY: "test",
+    OPENAI_API_KEY: "test",
     MANYCHAT_API_KEY: "",
     INBOUND_SECRET: "s",
     ADMIN_PASSWORD: "pw",
@@ -535,27 +535,24 @@ describe("voice notes and images", () => {
     expect(aiRun.mock.calls[0][1]).toMatchObject({ audio: { contentType: "video/mp4" } });
   });
 
-  it("transcribes voice notes and describes images with Claude vision via the webhook (Whisper when Nova-3 has nothing)", async () => {
+  it("transcribes voice notes and describes images with the model's vision via the webhook (Whisper when Nova-3 has nothing)", async () => {
     const env = await connected({ AUTOPILOT: "false" }); // media only; autopilot's fast path would wait out its real 5s burst
-    const apiBodies: { messages: { content: { type: string; source?: { type: string; media_type: string; data: string } }[] }[] }[] = [];
+    const apiBodies: { messages: { content: { type: string; text?: string; image_url?: { url: string } }[] }[] }[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         if (url === VOICE) return new Response(new Uint8Array([1, 2, 3]), { headers: { "Content-Type": "audio/mp4" } });
         if (url === IMAGE) return new Response(new Uint8Array([4, 5, 6]), { headers: { "Content-Type": "image/png" } });
-        if (url.includes("api.anthropic.com")) {
+        if (url.includes("/chat/completions")) {
           const body = input instanceof Request ? await input.text() : String(init?.body);
           apiBodies.push(JSON.parse(body));
           return Response.json({
-            id: "msg_1",
-            type: "message",
-            role: "assistant",
-            model: "claude-opus-5-5",
-            content: [{ type: "text", text: "A screenshot of an Instagram reel with 2M views." }],
-            stop_reason: "end_turn",
-            stop_sequence: null,
-            usage: { input_tokens: 1, output_tokens: 1 },
+            id: "chatcmpl_1",
+            object: "chat.completion",
+            model: "gpt-4o-mini",
+            choices: [{ index: 0, message: { role: "assistant", content: "A screenshot of an Instagram reel with 2M views." }, finish_reason: "stop" }],
+            usage: { prompt_tokens: 1, completion_tokens: 1 },
           });
         }
         if (url.includes("fields=name,username")) return Response.json({ username: "lead.handle", name: "Sam Lee" });
@@ -587,8 +584,8 @@ describe("voice notes and images", () => {
 
     expect(aiRun.mock.calls[0][0]).toBe("@cf/deepgram/nova-3");
     expect(aiRun).toHaveBeenCalledWith("@cf/openai/whisper-large-v3-turbo", { audio: "AQID" });
-    const image = apiBodies[0].messages[0].content[0];
-    expect(image).toEqual({ type: "image", source: { type: "base64", media_type: "image/png", data: "BAUG" } });
+    const image = apiBodies[0].messages[0].content[1];
+    expect(image).toEqual({ type: "image_url", image_url: { url: "data:image/png;base64,BAUG" } });
     const [m] = await db.history(env.DB, LEAD);
     expect(m.text).toBe('[voice note] "yo i run a med spa and want more clients" [image] "A screenshot of an Instagram reel with 2M views." check this');
   });
@@ -597,7 +594,7 @@ describe("voice notes and images", () => {
     const env = await connected();
     aiRun.mockRejectedValue(new Error("whisper down"));
     vi.stubGlobal("fetch", vi.fn(async () => new Response("gone", { status: 404 })));
-    expect(await describeImage("k", IMAGE)).toBeNull();
+    expect(await describeImage({ OPENAI_API_KEY: "k" }, IMAGE)).toBeNull();
     const { enrichInbound } = await import("../src/fastpath");
     await inbound(env, "[voice note]", T0, "m1");
     vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1]))));
@@ -613,18 +610,15 @@ describe("model refusals", () => {
       "fetch",
       vi.fn(async () =>
         Response.json({
-          id: "msg_1",
-          type: "message",
-          role: "assistant",
-          model: "claude-opus-5-5",
-          content: [],
-          stop_reason: "refusal",
-          stop_sequence: null,
-          usage: { input_tokens: 1, output_tokens: 0 },
+          id: "chatcmpl_1",
+          object: "chat.completion",
+          model: "gpt-4o-mini",
+          choices: [{ index: 0, message: { role: "assistant", content: null, refusal: "I can't help with that." }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1, completion_tokens: 0 },
         }),
       ),
     );
-    const d = await real.decide("k", "Sam", [{ id: 1, subscriber_id: LEAD, role: "lead", text: "hey", created_at: 0, mid: null }]);
+    const d = await real.decide({ OPENAI_API_KEY: "k" }, "Sam", [{ id: 1, subscriber_id: LEAD, role: "lead", text: "hey", created_at: 0, mid: null }]);
     expect(d.action).toBe("handoff");
   });
 });

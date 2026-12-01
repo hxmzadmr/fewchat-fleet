@@ -15,7 +15,7 @@ const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown
 function makeEnv(): Env {
   return {
     DB: makeD1(),
-    ANTHROPIC_API_KEY: "test",
+    OPENAI_API_KEY: "test",
     MANYCHAT_API_KEY: "mc",
     INBOUND_SECRET: "s",
     ADMIN_PASSWORD: "pw",

@@ -4,7 +4,7 @@
 // Settings → "What the AI learned" shows the list to edit or delete.
 
 import { z } from "zod";
-import { aiProfile, chat, refused, replyText, type AiEnv } from "./ai";
+import { aiConfigured, aiProfile, chat, refused, replyText, type AiEnv } from "./ai";
 import { MANUAL_NOTE } from "./dashboard";
 import * as db from "./db";
 import { liveMagnets } from "./links";
@@ -67,6 +67,7 @@ interface Handoff {
 }
 
 export async function learnFromHandoffs(env: Env, now: number, extract: typeof extractFacts = extractFacts): Promise<void> {
+  if (extract === extractFacts && !aiConfigured(env)) return;
   const { results } = await env.DB.prepare(
     `SELECT d.id, d.subscriber_id, d.after_message_id, d.bubbles, d.note, d.created_at, l.username FROM drafts d JOIN leads l ON l.subscriber_id = d.subscriber_id
      WHERE d.action = 'handoff' AND d.learned_at IS NULL AND d.created_at > ?1 ORDER BY d.id LIMIT 100`,

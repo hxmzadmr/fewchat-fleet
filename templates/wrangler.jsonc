@@ -36,9 +36,18 @@
     "META_IG_APP_ID": "REPLACE_INSTAGRAM_APP_ID",
     // Unified login only: the login configuration's id (API setup with Unified login → Configure your app). Empty = the
     // older Instagram login. Setup fills it in.
-    "META_LOGIN_CONFIG_ID": ""
+    "META_LOGIN_CONFIG_ID": "",
+    // OpenAI-compatible AI endpoint (empty = https://api.openai.com/v1). Point at an OpenCodex proxy or compatible API.
+    "OPENAI_BASE_URL": "",
+    // Default model when an account's AI profile doesn't override it (empty = gpt-4o-mini on OpenAI, gpt-6-luna--fast on proxies).
+    "OPENAI_MODEL": "",
+    // Set "true" to transcribe voice notes via <OPENAI_BASE_URL>/audio/transcriptions (Whisper) before falling back to Workers AI.
+    "OPENAI_TRANSCRIBE": "false",
+    // Fleet mode (when REGISTRY_DB is bound via `node scripts/add-account.mjs --registry-init`):
+    "FLEET_CRON_BATCH": "5",
+    "FLEET_EVENT_DAYS": "21"
   }
-  // Passwords and keys never go in this file. They live in .env, and `npm run setup` stores them encrypted in the
-  // Worker: INBOUND_SECRET, ADMIN_PASSWORD, META_VERIFY_TOKEN, META_APP_SECRET (the App secret; an older app's Instagram app secret); optional
-  // ANTHROPIC_API_KEY (the AI, reading photos), ALERT_TOPIC, SKOOL_AUTH_TOKEN, REVIEW_PASSWORD, MANYCHAT_API_KEY.
+  // Passwords and keys never go in this file. They live in .env, and `npm run setup` (or `npx wrangler secret put`)
+  // stores them encrypted in the Worker: INBOUND_SECRET, ADMIN_PASSWORD, META_VERIFY_TOKEN, META_APP_SECRET;
+  // optional OPENAI_API_KEY, FLEET_KEY, FLEET_PASSWORD, INGEST_SECRET, ALERT_TOPIC, SKOOL_AUTH_TOKEN, REVIEW_PASSWORD, MANYCHAT_API_KEY.
 }

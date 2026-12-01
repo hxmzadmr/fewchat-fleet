@@ -225,7 +225,7 @@ describe("the Page is found and kept by the Worker", () => {
   function makeEnv(): Env {
     return {
       DB: makeD1(),
-      ANTHROPIC_API_KEY: "test",
+      OPENAI_API_KEY: "test",
       MANYCHAT_API_KEY: "",
       INBOUND_SECRET: "s",
       ADMIN_PASSWORD: "pw",

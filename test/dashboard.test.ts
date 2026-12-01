@@ -21,7 +21,7 @@ const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown
 function makeEnv(over: Partial<Env> = {}): Env {
   return {
     DB: makeD1(),
-    ANTHROPIC_API_KEY: "test",
+    OPENAI_API_KEY: "test",
     MANYCHAT_API_KEY: "mc",
     INBOUND_SECRET: "s",
     ADMIN_PASSWORD: "pw",
@@ -415,7 +415,7 @@ describe("dashboard", () => {
     expect(await moves("30d")).toMatch(/Link sent 2, Joined 2$/);
   });
 
-  it("logs each Claude call's tokens and cost, and the AI tile shows the range's spend (admin only)", async () => {
+  it("logs each model call's tokens and cost, and the AI tile shows the range's spend (admin only)", async () => {
     const env = makeEnv();
     const now = Date.now();
     await seed(env, now);
@@ -424,22 +424,19 @@ describe("dashboard", () => {
       "fetch",
       vi.fn(async () =>
         Response.json({
-          id: "msg_1",
-          type: "message",
-          role: "assistant",
-          model: "claude-opus-5-5",
-          content: [{ type: "text", text: JSON.stringify({ action: "reply", bubbles: ["yo"], stage: "lead", note: "" }) }],
-          stop_reason: "end_turn",
-          stop_sequence: null,
-          usage: { input_tokens: 10_000, output_tokens: 2_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 20_000 },
+          id: "chatcmpl_1",
+          object: "chat.completion",
+          model: "gpt-4.1",
+          choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({ action: "reply", bubbles: ["yo"], stage: "lead", note: "" }) }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 30_000, completion_tokens: 2_000, prompt_tokens_details: { cached_tokens: 20_000 } },
         }),
       ),
     );
-    await real.decide("k", "Sam", [{ id: 1, subscriber_id: "1", role: "lead", text: "hey", created_at: 0, mid: null }], undefined, null, null, [], "", meter(env.DB, "reply", "1"));
-    // 10k in × $4 + 2k out × $20 + 20k cache reads × $0.20, per million
-    expect(await env.DB.prepare(`SELECT kind, subscriber_id, model, cost_micros FROM ai_usage`).first()).toEqual({ kind: "reply", subscriber_id: "1", model: "claude-opus-5-5", cost_micros: 84_000 });
-    await env.DB.prepare(`INSERT INTO ai_usage (created_at, kind, model, cost_micros) VALUES (?1, 'console', 'claude-opus-5-5', 13720000)`).bind(now - 2 * 24 * HOUR).run();
-    await env.DB.prepare(`INSERT INTO ai_usage (created_at, kind, model, cost_micros) VALUES (?1, 'console', 'claude-opus-5-5', 5000000)`).bind(now - 20 * 24 * HOUR).run();
+    await real.decide({ OPENAI_API_KEY: "k" }, "Sam", [{ id: 1, subscriber_id: "1", role: "lead", text: "hey", created_at: 0, mid: null }], undefined, null, null, [], "", meter(env.DB, "reply", "1"));
+    // gpt-4.1: 10k fresh input × $2 + 2k out × $8 + 20k cached input × $0.50, per million
+    expect(await env.DB.prepare(`SELECT kind, subscriber_id, model, cost_micros FROM ai_usage`).first()).toEqual({ kind: "reply", subscriber_id: "1", model: "gpt-4.1", cost_micros: 46_000 });
+    await env.DB.prepare(`INSERT INTO ai_usage (created_at, kind, model, cost_micros) VALUES (?1, 'console', 'gpt-4.1', 13754000)`).bind(now - 2 * 24 * HOUR).run();
+    await env.DB.prepare(`INSERT INTO ai_usage (created_at, kind, model, cost_micros) VALUES (?1, 'console', 'gpt-4.1', 5000000)`).bind(now - 20 * 24 * HOUR).run();
     const sub = async (pw: string, range: string) =>
       (await (await worker.fetch(as(pw, `/admin/ai?range=${range}`), env, ctx)).text()).match(/AI messages sent<\/div><b>\d+<\/b><small>([^<]*)/)?.[1];
     expect(await sub("pw", "7d")).toBe("$13.80 in AI · Last 7 days");
