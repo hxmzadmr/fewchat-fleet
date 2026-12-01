@@ -1,13 +1,12 @@
 // The setter learns from the owner. When it hands a question off and the owner answers it themselves (from the Inbox or the IG
-// app), Opus turns his answer into general facts and adds them to setting `learned_knowledge`, which the setter reads
+// app), the model turns his answer into general facts and adds them to setting `learned_knowledge`, which the setter reads
 // next to the product knowledge and the live Skool facts. Next time anyone asks the same thing, the AI answers it.
 // Settings → "What the AI learned" shows the list to edit or delete.
 
-import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
+import { aiProfile, chat, refused, replyText, type AiEnv } from "./ai";
 import { MANUAL_NOTE } from "./dashboard";
 import * as db from "./db";
-import { KNOWLEDGE } from "./knowledge";
 import { liveMagnets } from "./links";
 import type { Env } from "./setter";
 import { meter, type Meter } from "./usage";
@@ -35,20 +34,19 @@ const LEARNED_SCHEMA = {
   additionalProperties: false,
 };
 
-export async function extractFacts(apiKey: string, known: string, convo: string, log?: Meter): Promise<string[]> {
-  const client = new Anthropic({ apiKey });
-  const response = await client.beta.messages.create({
-    model: "claude-opus-5-5",
-    max_tokens: 4000,
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
-    output_config: { effort: "medium", format: { type: "json_schema", schema: LEARNED_SCHEMA } },
-    system: [{ type: "text", text: `${LEARN_PROMPT}\n\n# What the setter already knows\n${known}` }],
-    messages: [{ role: "user", content: convo }],
+export async function extractFacts(env: AiEnv, known: string, convo: string, log?: Meter): Promise<string[]> {
+  const response = await chat(env, {
+    model: aiProfile(env).model,
+    max_completion_tokens: 1000,
+    response_format: { type: "json_schema", json_schema: { name: "learned", strict: true, schema: LEARNED_SCHEMA } },
+    messages: [
+      { role: "system", content: `${LEARN_PROMPT}\n\n# What the setter already knows\n${known}` },
+      { role: "user", content: convo },
+    ],
   });
   await log?.(response);
-  const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
-  return Learned.parse(JSON.parse(text)).facts.map((f) => f.trim()).filter((f) => f && !/https?:\/\//.test(f)).slice(0, 3);
+  if (refused(response)) return [];
+  return Learned.parse(JSON.parse(replyText(response))).facts.map((f) => f.trim()).filter((f) => f && !/https?:\/\//.test(f)).slice(0, 3);
 }
 
 // Everything the setter knows beyond the fixed product knowledge: today's Skool facts and what it learned from the owner.
@@ -104,8 +102,8 @@ export async function learnFromHandoffs(env: Env, now: number, extract: typeof e
       ...his.map((m) => `OWNER: ${m.text}`),
     ].join("\n");
     const free = (await liveMagnets(env.DB)).map((m) => `- ${m.name}`).join("\n");
-    const known = `${KNOWLEDGE}\n\n${await liveKnowledge(env.DB)}${free ? `\n\n# Free guides/builds the setter can already send\n${free}` : ""}`;
-    const facts = await extract(env.ANTHROPIC_API_KEY, known, convo, meter(env.DB, "learn", h.subscriber_id));
+    const known = `${aiProfile(env).knowledge_text}\n\n${await liveKnowledge(env.DB)}${free ? `\n\n# Free guides/builds the setter can already send\n${free}` : ""}`;
+    const facts = await extract(env, known, convo, meter(env.DB, "learn", h.subscriber_id));
     if (facts.length) {
       const day = new Date(now).toISOString().slice(0, 10);
       const lines = facts.map((f) => `- ${f} (from my reply to @${h.username ?? h.subscriber_id}, ${day})`);

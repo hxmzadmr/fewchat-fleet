@@ -1,6 +1,8 @@
 // Comment-to-DM: a comment matching a trigger keyword gets a private reply DM,
 // plus an optional public reply under the comment. When the commenter answers the DM, the setter takes over.
 
+import { tenant } from "./context";
+import { noteComment } from "./fleet_log";
 import { isTest } from "./db";
 import { alert, DB_BLIP, logError } from "./health";
 import { recordBot, startCommentFlow } from "./flows";
@@ -145,6 +147,26 @@ export async function handleComment(db: D1Database, token: string | null, skoolL
 }
 
 async function matchComment(db: D1Database, token: string | null, skoolLink: string, c: MetaComment, now: number): Promise<void> {
+  try {
+    await matchOne(db, token, skoolLink, c, now);
+  } finally {
+    await mirrorComment(db, c.comment_id, now);
+  }
+}
+
+// The fleet's Comments feed: where this comment got to (matched keyword, DM sent / queued / repeat / ignored / failed).
+// One registry row per comment, updated as it moves. Nothing outside a fleet (src/fleet_log.ts).
+export async function mirrorComment(db: D1Database, commentId: string, now = Date.now()): Promise<void> {
+  if (!tenant()?.registry) return;
+  const r = await db
+    .prepare(`SELECT c.comment_id, c.subscriber_id, c.username, c.text, c.status, c.error, t.keyword FROM comments c LEFT JOIN triggers t ON t.id = c.trigger_id WHERE c.comment_id = ?1`)
+    .bind(commentId)
+    .first<{ comment_id: string; subscriber_id: string | null; username: string | null; text: string; status: string; error: string | null; keyword: string | null }>()
+    .catch(() => null);
+  if (r) await noteComment(r, now);
+}
+
+async function matchOne(db: D1Database, token: string | null, skoolLink: string, c: MetaComment, now: number): Promise<void> {
   await lockNextPost(db, token, now, c.media_id).catch((e) => logError(db, "next post lock", c.media_id, e, now));
   const trigger = await findTrigger(db, c);
   if (!trigger) {
@@ -373,6 +395,7 @@ export async function drainComments(db: D1Database, token: string | null, skoolL
     }
     const c: MetaComment = { comment_id: r.comment_id, lead_id: r.subscriber_id, username: r.username, media_id: r.media_id, text: r.text };
     await sendCommentDm(db, token, skoolLink, c, trigger, r.created_at, now);
+    await mirrorComment(db, c.comment_id, now);
   }
   return results.length;
 }

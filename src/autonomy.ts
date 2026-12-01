@@ -1,6 +1,7 @@
 // What lets the setter run threads on its own: pausing when the owner answers by hand (and resuming after),
 // follow-up nudges inside the 24h window, and the autopilot disclosure line.
 
+import { noteSend } from "./fleet_log";
 import * as db from "./db";
 import type { MetaEvent } from "./meta";
 
@@ -77,6 +78,8 @@ export async function handleEcho(d1: D1Database, ev: MetaEvent): Promise<void> {
     return;
   }
   if (await automated(d1, ev)) return;
+  // Typed by hand in the Instagram app: the fleet's Sent log and Unified Inbox show it like a console reply.
+  await noteSend({ subscriber_id: ev.lead_id, text: ev.text, ok: true, mid: ev.mid, source: "instagram_app" }, ev.at);
   if (!(await pauseOnManualReply(d1))) return;
   // Pauses the owner (or a handoff) set stay as they are; a repeat manual reply restarts the resume clock.
   await d1

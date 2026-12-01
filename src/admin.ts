@@ -1,6 +1,8 @@
 // Admin basics behind basic auth: roles, the page shell, the Automations page, and the form posts for triggers and
 // pausing/resuming a lead. There is no approval queue: the AI is on (autopilot) or off.
 
+import { fleetNav, FLEET_CSS } from "./fleet_nav";
+import { isFleetAdmin } from "./fleet_auth";
 import { automationsBody } from "./admin_flows";
 import * as db from "./db";
 import { fetchAccount, recentMedia, type Media } from "./meta";
@@ -22,6 +24,7 @@ export type Role = "admin" | "review";
 // The Instagram-login cookie (src/session.ts) or the basic-auth password; the reviewer only has a password.
 export async function role(req: Request, env: Env): Promise<Role | null> {
   if (await hasSession(req, env)) return "admin";
+  if (env.REGISTRY_DB && (await isFleetAdmin(req, env))) return "admin"; // the fleet login opens every account's console
   return authorized(req, env.ADMIN_PASSWORD) ? "admin" : authorized(req, env.REVIEW_PASSWORD) ? "review" : null;
 }
 
@@ -87,7 +90,7 @@ export interface PageOpts {
 // title bar carries the profile picture. The Inbox and the automation editor fill the screen, so they hide the title
 // bar (CSS). Styles live in theme.ts.
 export async function page(active: Section, body: string, who: Role, env: Env, opts: PageOpts = {}): Promise<Response> {
-  const acct = await me(env);
+  const [acct, fleet] = await Promise.all([me(env), env.REGISTRY_DB && who === "admin" ? fleetNav(env, null, env.ACCOUNT?.slug ?? null) : null]);
   const nav = NAV.filter(([n]) => who === "admin" || n !== "Settings")
     .map(([n, label, href, ic]) => `<a class="nv${n === active ? " on" : ""}" href="${href}" title="${label}"${n === active ? ' aria-current="page"' : ""}>${icon(ic, 24, 1.7)}<span class="l">${label}</span></a>`)
     .join("");
@@ -97,14 +100,14 @@ export async function page(active: Section, body: string, who: Role, env: Env, o
   const key = active.toLowerCase();
   const title = opts.title ?? TITLE[active];
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>${esc(title)} · FewChat</title>${HEAD}</head><body class="p-${key}">
+<title>${esc(title)}${env.ACCOUNT ? ` · @${esc(env.ACCOUNT.handle)}` : ""} · FewChat</title>${HEAD}${fleet ? `<style>${FLEET_CSS}</style>` : ""}</head><body class="p-${key}">
 <aside class="side" aria-label="Main navigation"><a class="brand" href="/admin/dashboard"><span class="logo" aria-hidden="true">${LOGO}</span><span class="l">FewChat</span></a>
-${who2}
-<nav>${nav}</nav><div class="gap"></div>
+${fleet ? fleet.top : ""}${who2}
+${fleet && env.ACCOUNT ? `<span class="fl-cur">@${esc(env.ACCOUNT.handle)}</span>` : ""}<nav>${nav}</nav>${fleet ? fleet.accounts : '<div class="gap"></div>'}
 <div class="fold"><button type="button" onclick="foldNav(this)" aria-label="Collapse navigation" aria-expanded="true" title="Collapse">${icon("fold", 20, 1.8)}</button></div>
 <div class="foot"><a class="nv${active === "Profile" ? " on" : ""}" href="/admin/profile" title="My Profile">${meAvatar(acct)}<span class="l">My Profile</span></a>
 <button type="button" class="nv" onclick="flipTheme()" title="Switch between light and dark" aria-label="Switch between light and dark"><span class="th-d">${icon("moon", 24, 1.7)}<span class="l">Dark mode</span></span><span class="th-l">${icon("sun", 24, 1.7)}<span class="l">Light mode</span></span></button></div></aside>
-<main class="m-${key}"><header class="tb"><h1>${esc(title)}</h1><div class="tb-r">${opts.actions ?? ""}<a class="me" href="/admin/profile" aria-label="My Profile">${meAvatar(acct)}</a></div></header>
+<main class="m-${key}"><header class="tb"><h1>${esc(title)}</h1><div class="tb-r">${opts.actions ?? ""}${fleet ? '<a class="fl-m btn2" href="/fleet">Fleet</a>' : ""}<a class="me" href="/admin/profile" aria-label="My Profile">${meAvatar(acct)}</a></div></header>
 <div class="wrap">
 ${body}
 </div></main></body></html>`;

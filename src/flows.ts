@@ -28,8 +28,11 @@ export function flowTypingMs(text: string, rand = Math.random()): number {
 export { findByName };
 
 // Button links go through /f/<send id>/<button> on the Worker so clicks count; cron sends have no request to read it from.
-import { ORIGIN } from "./brand";
-export { ORIGIN };
+import { ORIGIN as BRAND_ORIGIN } from "./brand";
+import { basePath, tenant, withSource } from "./context";
+// The Worker's address plus, in a fleet, this account's path (/a/<slug>), so a button's /f/ click lands on its account.
+export const originOf = () => `${BRAND_ORIGIN}${basePath()}`;
+export const ORIGIN = BRAND_ORIGIN;
 
 export interface FlowSend {
   id: number;
@@ -159,7 +162,7 @@ export function buildMessage(
     if (x.url !== undefined) {
       const url = fillLink([x.url], link)[0];
       urls[x.id] = url;
-      buttons.push({ type: "web_url", url: `${ORIGIN}/f/${sendId}/${x.id}`, title: x.title });
+      buttons.push({ type: "web_url", url: `${originOf()}/f/${sendId}/${x.id}`, title: x.title });
       labels.push(`${x.title} (${url})`);
     } else {
       buttons.push({ type: "postback", title: x.title, payload: `b:${sendId}:${x.id}` });
@@ -182,11 +185,13 @@ export function buildMessage(
 }
 
 async function post(token: string, recipient: Recipient, message: object): Promise<{ recipient_id?: string; message_id: string }> {
-  return graph<{ recipient_id?: string; message_id: string }>("/me/messages", {
+  // The fleet's Sent log says what sent it: a comment's private reply or a flow bubble (src/fleet_log.ts).
+  const via = "comment_id" in (recipient as object) ? "comment_dm" : "flow";
+  return withSource(tenant()?.source === "broadcast" ? "broadcast" : via, () => graph<{ recipient_id?: string; message_id: string }>("/me/messages", {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ recipient, message }),
-  });
+  }));
 }
 
 export interface Sent {

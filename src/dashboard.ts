@@ -3,6 +3,7 @@
 // routing for all of them. Home is src/home.ts, Contacts src/contacts.ts, My Profile and Help src/console_pages.ts.
 // The reviewer login sees only test threads (leads.test = 1) and never Settings. Styles: theme.ts.
 
+import { noteAccountAi, noteHandoff, noteRead, noteThreadAi } from "./fleet_log";
 import { esc, page, type Role } from "./admin";
 import { helpPage, profilePage } from "./console_pages";
 import { contactsPage } from "./contacts";
@@ -759,6 +760,7 @@ export async function consoleRoute(env: Env, req: Request, pathname: string, who
     const c = await getConfig(env);
     if (!c.autopilot && aiBlocker(env)) return Response.redirect(new URL("/admin/ai", req.url).toString(), 303); // the page says what's missing
     await saveConfig(env.DB, { ...c, autopilot: !c.autopilot });
+    await noteAccountAi(!c.autopilot); // the fleet sidebar's AI pill
     return Response.redirect(new URL(req.headers.get("Referer") ?? "/admin/ai", req.url).toString(), 303);
   }
   if (pathname === "/admin/settings/learned" && req.method === "POST") {
@@ -784,7 +786,11 @@ export async function consoleRoute(env: Env, req: Request, pathname: string, who
   const lead = await db.getLead(env.DB, m[1]);
   if (!lead) return new Response("not found", { status: 404 });
   if (who === "review" && !lead.test) return forbidden;
-  if (!m[2]) return req.method === "GET" ? inboxPage(env, who, url.searchParams, now, lead, req.headers.get("X-Inbox") === "panes") : null;
+  if (!m[2]) {
+    if (req.method !== "GET") return null;
+    if (who === "admin") await noteRead(lead.subscriber_id); // opened here: no longer unread in the Unified Inbox
+    return inboxPage(env, who, url.searchParams, now, lead, req.headers.get("X-Inbox") === "panes");
+  }
   if (req.method !== "POST") return null;
 
   const form = await req.formData();
@@ -797,6 +803,7 @@ export async function consoleRoute(env: Env, req: Request, pathname: string, who
   };
   if (m[2] === "pause" || m[2] === "resume") {
     await db.setLeadStatus(env.DB, lead.subscriber_id, m[2] === "pause" ? "paused" : "active");
+    if (m[2] === "resume") await noteHandoff(lead.subscriber_id, null, false);
   } else if (m[2] === "ai") {
     // Test the AI on one real thread with the master switch off. On: it answers their next message, or nudges now
     // (next cron tick) when we spoke last. Off: anything it had queued is dropped.
@@ -805,6 +812,7 @@ export async function consoleRoute(env: Env, req: Request, pathname: string, who
         env.DB.prepare(`UPDATE leads SET ai_on = 0, followup_due_at = NULL WHERE subscriber_id = ?1`).bind(lead.subscriber_id),
         env.DB.prepare(`UPDATE drafts SET status = 'superseded' WHERE subscriber_id = ?1 AND status = 'pending'`).bind(lead.subscriber_id),
       ]);
+      await noteThreadAi(lead.subscriber_id, false);
     } else {
       if (aiBlocker(env)) return Response.redirect(new URL("/admin/ai", req.url).toString(), 303); // nothing to answer with yet
       await env.DB.prepare(
@@ -815,6 +823,8 @@ export async function consoleRoute(env: Env, req: Request, pathname: string, who
         .bind(lead.subscriber_id, now)
         .run();
       await db.clearHandoff(env.DB, lead.subscriber_id);
+      await noteThreadAi(lead.subscriber_id, true);
+      await noteHandoff(lead.subscriber_id, null, false);
     }
   } else if (m[2] === "react") {
     // Tapping the reaction that's already ours takes it off, like the app.

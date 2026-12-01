@@ -1,7 +1,5 @@
-import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import { KNOWLEDGE } from "./knowledge";
-import { SYSTEM_PROMPT } from "./prompt";
+import { aiProfile, chat, refused, replyText, type AiEnv } from "./ai";
 import type { Message } from "./db";
 import type { Meter } from "./usage";
 import { capAddress, leanedOn } from "./voice";
@@ -49,26 +47,24 @@ export function cleanBubbles(bubbles: string[]): string[] {
     .slice(0, 4);
 }
 
-export async function decide(apiKey: string, name: string | null, history: Message[], ask?: string, customer: string | null = null, magnet: string | null = null, free: { id: number; name: string }[] = [], live = "", log?: Meter): Promise<Decision> {
-  const client = new Anthropic({ apiKey });
-  const response = await client.beta.messages.create({
-    model: "claude-opus-5-5",
-    max_tokens: 16000,
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
-    output_config: { effort: "medium", format: { type: "json_schema", schema: DECISION_SCHEMA } },
-    system: [
-      { type: "text", text: SYSTEM_PROMPT },
-      { type: "text", text: KNOWLEDGE, cache_control: { type: "ephemeral" } },
-      ...(live ? [{ type: "text" as const, text: live }] : []),
+// The prompt and knowledge go first and stay identical between calls, so OpenAI's automatic prompt caching reuses them.
+export async function decide(env: AiEnv, name: string | null, history: Message[], ask?: string, customer: string | null = null, magnet: string | null = null, free: { id: number; name: string }[] = [], live = "", log?: Meter): Promise<Decision> {
+  const profile = aiProfile(env);
+  const response = await chat(env, {
+    model: profile.model,
+    max_completion_tokens: 2000,
+    response_format: { type: "json_schema", json_schema: { name: "decision", strict: true, schema: DECISION_SCHEMA } },
+    messages: [
+      { role: "system", content: profile.prompt_text },
+      { role: "system", content: profile.knowledge_text },
+      ...(live ? [{ role: "system", content: live }] : []),
+      { role: "user", content: renderTranscript(name, history, ask, customer, magnet, free) },
     ],
-    messages: [{ role: "user", content: renderTranscript(name, history, ask, customer, magnet, free) }],
   });
   await log?.(response);
-  if (response.stop_reason === "refusal") {
+  if (refused(response)) {
     return { action: "handoff", bubbles: [], stage: "lead", note: "model declined to answer this thread" };
   }
-  const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
-  const decision = Decision.parse(JSON.parse(text));
+  const decision = Decision.parse(JSON.parse(replyText(response)));
   return { ...decision, bubbles: capAddress(cleanBubbles(decision.bubbles), history) };
 }

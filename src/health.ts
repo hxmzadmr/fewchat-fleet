@@ -3,6 +3,8 @@
 // sends at most once an hour.
 
 import { ORIGIN } from "./brand";
+import { basePath, tenant } from "./context";
+import { noteError } from "./fleet_log";
 import * as db from "./db";
 import { metaHeld, metaHeldUntil } from "./meta";
 import type { Env } from "./setter";
@@ -22,7 +24,7 @@ export async function alert(env: Env, kind: string, title: string, body: string,
   await db.setSetting(env.DB, `alert_at:${kind}`, String(now));
   const res = await fetch(`https://ntfy.sh/${env.ALERT_TOPIC}`, {
     method: "POST",
-    headers: { Title: `FewChat: ${title}`, Tags: "warning", Click: `${ORIGIN}/admin/dashboard` },
+    headers: { Title: `FewChat${tenant() ? ` @${tenant()!.slug}` : ""}: ${title}`, Tags: "warning", Click: `${ORIGIN}${basePath()}/admin/dashboard` },
     body: body.slice(0, 900),
   }).catch(() => null);
   return Boolean(res?.ok);
@@ -38,6 +40,7 @@ export async function logError(d1: D1Database, kind: string, ref: string | null,
     .bind(kind, ref, detail.slice(0, 2000), now)
     .run()
     .catch((err) => console.error("errors insert:", err));
+  await noteError(kind, ref, e instanceof Error ? e.message : String(e), now); // the fleet's red dot and Errors tab
 }
 
 // What Cloudflare's database answers while it restarts (it resets itself when one query runs out of CPU, e.g. a heavy

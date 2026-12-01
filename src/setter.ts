@@ -14,11 +14,19 @@ import { enrichPending } from "./media";
 import { findByIgId, sendBubbles } from "./manychat";
 import { metaBusy, metaHeld, midKey, otherLoginMid, react, refreshToken, senderAction, sendText, unifiedToken } from "./meta";
 import { meter } from "./usage";
+import type { AiProfile } from "./ai";
+import { noteHandoff } from "./fleet_log";
+import { withSource } from "./context";
 
 export interface Env {
   DB: D1Database;
   AI: Ai; // Workers AI: Whisper for voice notes
-  ANTHROPIC_API_KEY: string;
+  // The AI: any OpenAI-compatible API, normally your OpenCodex proxy (src/ai.ts).
+  OPENAI_API_KEY?: string;
+  OPENAI_BASE_URL?: string;
+  OPENAI_MODEL?: string;
+  OPENAI_TRANSCRIBE?: string;
+  AI_PROFILE?: Partial<AiProfile> | null; // fleet: this account's AI profile from REGISTRY_DB (src/tenant.ts)
   MANYCHAT_API_KEY: string;
   INBOUND_SECRET: string;
   ADMIN_PASSWORD: string;
@@ -39,6 +47,12 @@ export interface Env {
   TYPING?: string; // "true": autopilot sends show seen + typing and pause per bubble
   SEND_QUEUE?: Queue<SendJob>; // autopilot sends run as queue jobs (typing pauses outlast a webhook's waitUntil)
   LIVE?: DurableObjectNamespace; // real-time Inbox: open tabs' WebSockets (src/live.ts)
+  // Fleet (src/tenant.ts): the registry in front of every account's own database, and this request's account.
+  REGISTRY_DB?: D1Database;
+  FLEET_KEY?: string; // encrypts Meta app secrets in REGISTRY_DB (src/crypto.ts)
+  FLEET_PASSWORD?: string; // the fleet console's login (falls back to ADMIN_PASSWORD)
+  INGEST_SECRET?: string; // outside tools POST their sent / received DMs to /fleet/ingest with it
+  ACCOUNT?: import("./tenant").Account; // set on every per-account request / job in a fleet
 }
 
 export interface SendJob {
@@ -169,7 +183,7 @@ export async function draftFor(env: Env, lead: db.Lead, now: number, mode: "repl
       if (done) return null;
     }
     const who = [lead.first_name, lead.username && `(@${lead.username})`].filter(Boolean).join(" ") || null; // both: the name says more about who they are
-    const decision = await decide(env.ANTHROPIC_API_KEY, who, thread, mode === "follow_up" ? FOLLOW_UP_ASK : undefined, await customerLine(env.DB, lead.subscriber_id), (await leadMagnet(env.DB, lead.subscriber_id))?.name ?? null, await liveMagnets(env.DB), await liveKnowledge(env.DB), meter(env.DB, mode, lead.subscriber_id));
+    const decision = await decide(env, who, thread, mode === "follow_up" ? FOLLOW_UP_ASK : undefined, await customerLine(env.DB, lead.subscriber_id), (await leadMagnet(env.DB, lead.subscriber_id))?.name ?? null, await liveMagnets(env.DB), await liveKnowledge(env.DB), meter(env.DB, mode, lead.subscriber_id));
     // The thread moved on while the model was thinking (lead typed, the owner answered): this draft is stale.
     if (mode === "follow_up") {
       const newest = await env.DB.prepare(`SELECT MAX(id) AS id FROM messages WHERE subscriber_id = ?1`).bind(lead.subscriber_id).first<{ id: number }>();
@@ -196,6 +210,7 @@ export async function draftFor(env: Env, lead: db.Lead, now: number, mode: "repl
     await env.DB.prepare(`UPDATE leads SET stage = ?2 WHERE subscriber_id = ?1`).bind(lead.subscriber_id, decision.stage).run();
     const status = leadStatusAfter(decision.action);
     if (status) await db.setLeadStatus(env.DB, lead.subscriber_id, status, "handoff");
+    if (decision.action === "handoff" || decision.action === "flag") await noteHandoff(lead.subscriber_id, decision.note); // the Unified Inbox's "Handoff needed"
     return draft;
   } finally {
     await unlockLead(env.DB, lead.subscriber_id);
@@ -231,7 +246,7 @@ export async function sendDraft(env: Env, draft: db.Draft, now: number, edited?:
       : undefined;
     let mids: (string | null)[];
     try {
-      mids = await deliver(env, lead, out, opts.replyTo, Boolean(opts.auto && env.TYPING === "true"), opts.typingAt, stop);
+      mids = await withSource(opts.auto ? "ai" : "manual", () => deliver(env, lead, out, opts.replyTo, Boolean(opts.auto && env.TYPING === "true"), opts.typingAt, stop));
     } catch (e) {
       await db.setDraftStatus(env.DB, draft.id, "failed", String(e));
       return;

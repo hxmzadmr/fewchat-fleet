@@ -1,14 +1,16 @@
 // What the lead sent, turned into text the setter can read: voice notes and videos are transcribed (Deepgram Nova-3 on
-// Workers AI, Whisper as the fallback), images, shared posts and the story they replied to are described by Claude
-// vision, shared posts and reels carry their caption (and a reel's audio when Instagram hands us the video). The result
+// Workers AI, Workers AI Whisper as its fallback; the provider's own Whisper first when OPENAI_TRANSCRIBE = "true"),
+// images, shared posts and the story they replied to are described by the account's OpenAI-compatible vision model
+// (OpenCodex or OpenAI: an image_url block),
+// shared posts and reels carry their caption (and a reel's audio when Instagram hands us the video). The result
 // goes right after the placeholder in the stored message, e.g. `[voice note] "<transcript>"`. Anything that fails keeps
 // the plain placeholder, and the next draft tries again (enrichPending).
 
-import Anthropic from "@anthropic-ai/sdk";
+import { aiConfigured, aiProfile, canTranscribe, chat, refused, replyText, transcribe as providerTranscribe, type AiEnv } from "./ai";
 import type { Part, PartType } from "./attachments";
 import { meter, type Meter } from "./usage";
 
-const NOVA = "@cf/deepgram/nova-3"; // Instagram voice notes are HE-AAC in MP4, which Whisper can't decode
+const NOVA = "@cf/deepgram/nova-3"; // Instagram voice notes are HE-AAC in MP4, which Workers AI's Whisper can't decode
 const WHISPER = "@cf/openai/whisper-large-v3-turbo";
 const MAX_BYTES = 20 * 1024 * 1024;
 
@@ -29,7 +31,11 @@ const b64 = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("base64");
 
 type NovaOut = { results?: { channels?: { alternatives?: { transcript?: string }[] }[] } };
 
-async function hear(ai: Ai, file: { bytes: ArrayBuffer; type: string }): Promise<string | null> {
+// OpenAI picks the decoder from the file name's extension.
+const EXT: Record<string, string> = { "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/ogg": "ogg", "audio/wav": "wav", "audio/x-wav": "wav", "audio/webm": "webm", "video/webm": "webm", "audio/aac": "m4a", "audio/x-m4a": "m4a", "audio/m4a": "m4a" };
+const fileName = (type: string) => `media.${EXT[type.split(";")[0].trim().toLowerCase()] ?? "mp4"}`;
+
+async function hearWorkersAi(ai: Ai, file: { bytes: ArrayBuffer; type: string }): Promise<string | null> {
   try {
     const out = await (ai as unknown as { run: (model: string, input: unknown) => Promise<NovaOut> }).run(NOVA, { audio: { body: new Blob([file.bytes]).stream(), contentType: file.type || "audio/mp4" }, detect_language: true, smart_format: true });
     const text = out.results?.channels?.[0]?.alternatives?.[0]?.transcript?.trim();
@@ -41,9 +47,21 @@ async function hear(ai: Ai, file: { bytes: ArrayBuffer; type: string }): Promise
   return out.text?.trim() || null;
 }
 
-export async function transcribe(ai: Ai, url: string): Promise<string | null> {
+async function hear(env: MediaEnv, file: { bytes: ArrayBuffer; type: string }): Promise<string | null> {
+  if (canTranscribe(env)) {
+    try {
+      const text = await providerTranscribe(env, new Blob([file.bytes], { type: file.type || "audio/mp4" }), fileName(file.type));
+      if (text) return text;
+    } catch (e) {
+      console.error("provider transcription failed, trying workers ai:", e);
+    }
+  }
+  return hearWorkersAi(env.AI, file);
+}
+
+export async function transcribe(env: MediaEnv, url: string): Promise<string | null> {
   const file = await download(url);
-  return file ? hear(ai, file) : null;
+  return file ? hear(env, file) : null;
 }
 
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"] as const;
@@ -55,35 +73,30 @@ const ASK = {
 };
 type Look = keyof typeof ASK;
 
-export async function describeImage(apiKey: string, url: string, look: Look = "image"): Promise<string | null> {
+export async function describeImage(env: AiEnv, url: string, look: Look = "image"): Promise<string | null> {
   const file = await download(url);
   if (!file) return null;
-  return see(apiKey, file, look);
+  return see(env, file, look);
 }
 
-async function see(apiKey: string, file: { bytes: ArrayBuffer; type: string }, look: Look, log?: Meter): Promise<string | null> {
+async function see(env: AiEnv, file: { bytes: ArrayBuffer; type: string }, look: Look, log?: Meter): Promise<string | null> {
   const type = IMAGE_TYPES.find((t) => file.type.startsWith(t)) ?? "image/jpeg";
-  const client = new Anthropic({ apiKey });
-  const response = await client.beta.messages.create({
-    model: "claude-opus-5-5",
-    max_tokens: 2000,
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
-    output_config: { effort: "low" },
+  const response = await chat(env, {
+    model: aiProfile(env).model,
+    max_completion_tokens: 300,
     messages: [
       {
         role: "user",
         content: [
-          { type: "image", source: { type: "base64", media_type: type, data: b64(file.bytes) } },
           { type: "text", text: ASK[look] },
+          { type: "image_url", image_url: { url: `data:${type};base64,${b64(file.bytes)}` } },
         ],
       },
     ],
   });
   await log?.(response);
-  if (response.stop_reason === "refusal") return null;
-  const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("").trim();
-  return text || null;
+  if (refused(response)) return null;
+  return replyText(response).trim() || null;
 }
 
 // Whatever a URL turns out to be: a picture is described, a video or audio is transcribed, anything else (a web page) is
@@ -91,22 +104,21 @@ async function see(apiKey: string, file: { bytes: ArrayBuffer; type: string }, l
 export async function inspect(env: MediaEnv, url: string, look: Look): Promise<string | null> {
   const file = await download(url);
   if (!file) return null;
-  // Reading pictures is Claude's job: without a key they keep their bare [image] label (voice notes still transcribe).
-  if (file.type.startsWith("image/")) return env.ANTHROPIC_API_KEY ? see(env.ANTHROPIC_API_KEY, file, look, env.DB && meter(env.DB, "image")) : null;
-  if (file.type.startsWith("video/") || file.type.startsWith("audio/")) return hear(env.AI, file);
+  // Reading pictures needs the model: without one configured they keep their bare [image] label (voice notes still transcribe).
+  if (file.type.startsWith("image/")) return aiConfigured(env) ? see(env, file, look, env.DB && meter(env.DB, "image")) : null;
+  if (file.type.startsWith("video/") || file.type.startsWith("audio/")) return hear(env, file);
   return null;
 }
 
-export interface MediaEnv {
+export interface MediaEnv extends AiEnv {
   AI: Ai;
-  ANTHROPIC_API_KEY: string;
   DB?: D1Database; // logs what each image read cost
 }
 export interface Senses {
   listen: (url: string) => Promise<string | null>;
   look: (url: string, look: Look) => Promise<string | null>; // a picture described, a video's speech transcribed
 }
-export const senses = (env: MediaEnv): Senses => ({ listen: (url) => transcribe(env.AI, url), look: (url, look) => inspect(env, url, look) });
+export const senses = (env: MediaEnv): Senses => ({ listen: (url) => transcribe(env, url), look: (url, look) => inspect(env, url, look) });
 
 const TAG: Partial<Record<PartType, string>> = {
   audio: "[voice note]",

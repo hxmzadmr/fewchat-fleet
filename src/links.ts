@@ -6,6 +6,8 @@ import { getConfig } from "./settings";
 import type { Env } from "./setter";
 
 import { ORIGIN as BASE_URL } from "./brand";
+import { basePath } from "./context";
+import { noteClick } from "./fleet_log";
 export { BASE_URL };
 
 // Instagram's link-preview crawler fetches every link the moment it's sent; that isn't the lead opening it.
@@ -22,7 +24,7 @@ export async function trackedLink(db: D1Database, subscriberId: string, url: str
     .bind(newCode(), subscriberId, url, now)
     .run();
   const row = await db.prepare(`SELECT code FROM links WHERE subscriber_id = ?1 AND url = ?2`).bind(subscriberId, url).first<{ code: string }>();
-  return `${BASE_URL}/l/${row!.code}`;
+  return `${BASE_URL}${basePath()}/l/${row!.code}`; // a fleet account's own path, so the click is counted there
 }
 
 export type Magnet = { id: number; name: string; urls: string[] };
@@ -82,6 +84,7 @@ export async function handleClick(req: Request, env: Env, code: string, now: num
     await env.DB.prepare(`INSERT INTO clicks (code, subscriber_id, created_at, country, city) VALUES (?1, ?2, ?3, ?4, ?5)`)
       .bind(code, link.subscriber_id, now, cf?.country ?? null, cf?.city ?? null)
       .run();
+    await noteClick(now); // the Fleet Overview's Link Clicks
   }
   return Response.redirect(link.url, 302);
 }
