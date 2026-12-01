@@ -38,9 +38,9 @@
     // older Instagram login. Setup fills it in.
     "META_LOGIN_CONFIG_ID": "",
     // OpenAI-compatible AI endpoint (empty = https://api.openai.com/v1). Point at an OpenCodex proxy or compatible API.
-    "OPENAI_BASE_URL": "",
+    "OPENAI_BASE_URL": "https://opencodex.syro.ai/v1",
     // Default model when an account's AI profile doesn't override it (empty = gpt-4o-mini on OpenAI, gpt-6-luna--fast on proxies).
-    "OPENAI_MODEL": "",
+    "OPENAI_MODEL": "gpt-6-sol--fast",
     // Set "true" to transcribe voice notes via <OPENAI_BASE_URL>/audio/transcriptions (Whisper) before falling back to Workers AI.
     "OPENAI_TRANSCRIBE": "false",
     // Fleet mode (when REGISTRY_DB is bound via `node scripts/add-account.mjs --registry-init`):

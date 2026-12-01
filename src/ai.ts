@@ -84,11 +84,13 @@ async function failure(res: Response): Promise<Error> {
 // A model call can hang on a cold proxy: give up well inside a queue job's budget, the caller retries on the next pass.
 const CHAT_TIMEOUT_MS = 90_000;
 
+const AI_USER_AGENT = "fewchat-fleet/1.0";
+
 export async function chat(env: AiEnv, body: Record<string, unknown>): Promise<ChatResponse> {
   const base = aiProfile(env).base_url;
   const res = await fetch(`${base}/chat/completions`, {
     method: "POST",
-    headers: { ...authHeaders(env, base), "Content-Type": "application/json" },
+    headers: { ...authHeaders(env, base), "Content-Type": "application/json", "User-Agent": AI_USER_AGENT },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(CHAT_TIMEOUT_MS),
   });
@@ -108,7 +110,7 @@ export async function transcribe(env: AiEnv, file: Blob, filename = "audio.mp4")
   const form = new FormData();
   form.append("model", "whisper-1");
   form.append("file", file, filename);
-  const res = await fetch(`${base}/audio/transcriptions`, { method: "POST", headers: authHeaders(env, base), body: form, signal: AbortSignal.timeout(CHAT_TIMEOUT_MS) });
+  const res = await fetch(`${base}/audio/transcriptions`, { method: "POST", headers: { ...authHeaders(env, base), "User-Agent": AI_USER_AGENT }, body: form, signal: AbortSignal.timeout(CHAT_TIMEOUT_MS) });
   if (!res.ok) throw await failure(res);
   const out = (await res.json()) as { text?: string };
   return (out.text ?? "").trim();
